@@ -1,0 +1,116 @@
+/// The resolver has workflow authority, not truth authority: it decides whether the loop
+/// reached a justified termination state.
+///
+/// Core invariant: stability without adequate challenge coverage is not convergence.
+namespace arrc
+
+/// Everything the loop knows when it stops.
+pub struct Evidence {
+    pub original: str
+    pub current: str
+    pub task_type: TaskType
+    pub tier: u8
+    pub rounds: Vec<Round>
+    pub convergence: Convergence
+    pub coverage: Coverage
+}
+
+/// Whether an issue verified in one round was verified again in a later one.
+pub fn has_oscillation(rounds: Vec<Round>) -> bool {
+    if rounds.len() < 2 { return false }
+    let seen: Set<str> = []
+    for r in rounds {
+        let keys = [r.challenges[i].issue_key.clone() for i in r.accepted()]
+        if keys.any({ k => seen.contains(k) }) { return true }
+        for k in move keys { let _ = seen.insert(move k) }
+    }
+    false
+}
+
+/// The verified challenges of every round, summed up.
+@derive(Copy)
+priv struct Tally {
+    count: u64 = 0
+    high: bool = false
+    points: u64 = 0
+}
+
+priv fn tally(rounds: Vec<Round>) -> Tally {
+    let t = Tally {}
+    for r in rounds {
+        for i in r.accepted() {
+            let severity = r.challenges[i].severity
+            t.count += 1
+            t.high = t.high || severity == .High
+            t.points += match severity { .High => 3, .Medium => 2, .Low => 1 }
+        }
+    }
+    t
+}
+
+priv fn decide(e: Evidence, verified: Tally) -> Decision {
+    let changed = e.current != e.original
+    if e.convergence.is_stable && !e.coverage.coverage_adequate { return .Escalate }
+    if e.convergence.is_oscillating || e.convergence.budget_exceeded { return .Escalate }
+    if verified.count == 0 && e.coverage.coverage_adequate { return .Approve }
+
+    if verified.high {
+        if e.task_type == .Schema || e.task_type == .Policy || e.tier == 3 { return .Escalate }
+        if !changed { return .Reject }
+    }
+    if unresolved_in_last(e.rounds) { return .Revise }
+    if changed && e.convergence.is_stable { .Narrow } else { .Revise }
+}
+
+priv fn unresolved_in_last(rounds: Vec<Round>) -> bool {
+    if rounds.is_empty() { return false }
+    if rounds[rounds.len() - 1].revision is .Some(r) { !r.unresolvable.is_empty() } else { false }
+}
+
+priv fn confidence_in(d: Decision, verified: Tally) -> f64 {
+    let score = verified.points.to_f64()
+    match d {
+        .Approve => 0.9,
+        .Narrow => std.num.max(0.62, 0.88 - score * 0.04),
+        .Revise => std.num.max(0.3, 0.68 - score * 0.05),
+        .Escalate => std.num.max(0.25, 0.6 - score * 0.04),
+        .Reject => std.num.max(0.2, 0.55 - score * 0.04),
+    }
+}
+
+pub fn resolve(move e: Evidence) -> Outcome {
+    let verified = tally(e.rounds)
+    let decision = decide(e, verified)
+
+    let reasons: Vec<str> = []
+    if verified.count == 0 && e.coverage.coverage_adequate {
+        reasons.push("No verified challenge survived. Draft is stable under adequate coverage.")
+    }
+    for r in e.rounds {
+        for i in r.accepted() {
+            let c = r.challenges[i]
+            reasons.push("Verified challenge [${c.issue_key}]: ${arrc.text.clip(c.counterargument, 100)}")
+        }
+    }
+    if !e.coverage.coverage_adequate {
+        reasons.push("Stability without adequate challenge coverage is not convergence. Coverage notes: ${std.text.join(e.coverage.coverage_notes, "; ")}")
+    }
+    if e.convergence.is_oscillating {
+        reasons.push("Oscillation detected: same issueKey reappeared after revision.")
+    }
+    if e.convergence.budget_exceeded {
+        reasons.push("Budget exceeded: maximum rounds reached without convergence.")
+    }
+
+    Outcome {
+        decision,
+        confidence: confidence_in(decision, verified),
+        output: if decision == .Reject { .None } else { .Some(move e.current) },
+        reasons: move reasons,
+        rounds: move e.rounds,
+        tier: e.tier,
+        convergence: e.convergence,
+        coverage: move e.coverage,
+        should_ship: decision is .Approve | .Narrow,
+    }
+}

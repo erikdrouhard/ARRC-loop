@@ -1,0 +1,75 @@
+/// Scoped repair: verified challenges change their own span and nothing else. What cannot be
+/// repaired locally is reported as unresolvable instead of getting a partial fix.
+namespace arrc
+
+/// `text`, with absolute words swapped for defensible ones.
+priv fn soften(text: str) -> str {
+    let s = arrc.text.replace(text, ["always"], "usually")
+    s = arrc.text.replace(s, ["never"], "rarely")
+    s = arrc.text.replace(s, ["guarantee", "guaranteed"], "likely")
+    s = arrc.text.replace(s, ["guarantees"], "strongly suggests")
+    s = arrc.text.replace(s, ["definitely"], "likely")
+    s = arrc.text.replace(s, ["certainly"], "with reasonable confidence")
+    s = arrc.text.replace(s, ["impossible"], "unlikely")
+    arrc.text.replace(s, ["must"], "should")
+}
+
+/// "is X because" becomes "is partially X because", once.
+priv fn qualify(text: str) -> str {
+    let .Some(b) = arrc.text.find_because(text, ["is", "are"]) else { return text.clone() }
+    "${text[..b.verb.start]}${b.verb.of(text)} partially ${b.word.of(text)} because${text[b.end..]}"
+}
+
+/// The repaired text and the reason for it, or `.None` when no local repair is safe.
+priv fn revise_text(text: str, category: Category) -> Option<(str, str)> {
+    let (revised, reason) = match category {
+        .Factual => (soften(text), "Softened absolute language to reflect defensible confidence within targeted span."),
+        .Logical => (soften(qualify(text)), "Qualified inferential conclusion to acknowledge gap between premise and conclusion."),
+        .Policy => (
+            arrc.text.append_after(
+                text,
+                ["may be", "in some cases", "special cases", "when appropriate"],
+                " (criteria to be specified)",
+            ),
+            "Marked vague policy boundary for explicit criteria specification.",
+        ),
+        .Schema | .Persona => return .None,
+    }
+    if revised == text { .None } else { .Some((move revised, reason)) }
+}
+
+/// Applies every accepted challenge, in draft order.
+pub fn revise_draft(draft: str, challenges: Vec<Challenge>, verifications: Vec<Verification>) -> Revision {
+    let accepted = accepted_of(verifications)
+    accepted.sort_by { a, b => challenges[a].target.start.cmp(challenges[b].target.start) }
+
+    let current = draft.clone()
+    let changes: Vec<Change> = []
+    let unresolvable: Vec<str> = []
+    // How far earlier repairs moved the text after them.
+    let shift: i64 = 0
+
+    for i in accepted {
+        let c = challenges[i]
+        let at = c.target.start.to_i64() + shift
+        let text = c.target.text
+        let in_place = at >= 0 && current.matches_at(at.to_u64(), text)
+        let fix = if in_place { revise_text(text, c.category) } else { Option<(str, str)>.None }
+        let .Some((revised, reason)) = move fix else {
+            unresolvable.push(c.issue_key.clone())
+            continue
+        }
+        let start = at.to_u64()
+        current = "${current[..start]}$revised${current[start + text.len()..]}"
+        shift += revised.len().to_i64() - text.len().to_i64()
+        changes.push(Change {
+            issue_key: c.issue_key.clone(),
+            original_span: c.target.clone(),
+            revised_span: Span { start, end: start + revised.len(), text: move revised },
+            reason,
+        })
+    }
+
+    let unchanged = current == draft
+    Revision { output: move current, changes: move changes, unchanged, unresolvable: move unresolvable }
+}

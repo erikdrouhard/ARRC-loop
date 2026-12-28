@@ -1,0 +1,7 @@
+Package {
+    name: "arrc-cli"
+    version: "0.2.0"
+    entry: "arrc_cli.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "arrc" }]
+}

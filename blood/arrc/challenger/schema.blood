@@ -1,0 +1,54 @@
+namespace arrc
+
+priv const TYPE_WORDS: [str; 8] = [
+    "type", "enum", "pattern", "minimum", "maximum", "minlength", "maxlength", "format",
+]
+priv const ERROR_WORDS: [str; 8] = [
+    "error", "invalid", "missing", "null", "undefined", "empty", "fallback", "default",
+]
+
+/// Challenges schemas that adversarial input could pass through.
+priv fn schema_challenges(draft: str) -> Vec<Challenge> {
+    let out: Vec<Challenge> = []
+    let .Some(span) = arrc.text.find_span(draft, arrc.text.opening(draft)) else { return out }
+    let has_required = arrc.text.has(draft, ["required"])
+    let has_types = arrc.text.has(draft, TYPE_WORDS)
+
+    if !has_required {
+        out.push(Challenge {
+            id: span_id("schema-no-required", span),
+            issue_key: "schema:missing-required-constraints",
+            category: .Schema,
+            severity: .High,
+            target: span.clone(),
+            counterargument: "The schema does not mark any fields as required. An empty or partial payload would be accepted, potentially causing downstream failures when mandatory data is missing.",
+            failure_scenario: "A consumer sends {} or {name: null}. The schema accepts it. Downstream code throws a null reference or produces corrupt output because it assumed required fields would be present.",
+            signal: 0.9,
+        })
+    }
+    if !has_types {
+        out.push(Challenge {
+            id: span_id("schema-no-types", span),
+            issue_key: "schema:missing-type-constraints",
+            category: .Schema,
+            severity: .High,
+            target: span.clone(),
+            counterargument: "The schema does not specify field types, enums, or value constraints. Any value shape would be accepted, including types that downstream code cannot handle.",
+            failure_scenario: "A consumer sends {age: \"not-a-number\"} or {status: \"invented-value\"}. The schema accepts it. Downstream arithmetic or switch/case logic fails silently.",
+            signal: 0.88,
+        })
+    }
+    if (has_required || has_types) && !arrc.text.has(draft, ERROR_WORDS) {
+        out.push(Challenge {
+            id: span_id("schema-no-error", span),
+            issue_key: "schema:missing-error-handling",
+            category: .Schema,
+            severity: .Medium,
+            target: move span,
+            counterargument: "The schema defines constraints but does not specify behavior for invalid or partial input. Consumers have no guidance on what happens when validation fails.",
+            failure_scenario: "A consumer sends malformed data. The schema rejects it, but no error response format is defined. The consumer receives an opaque failure and cannot recover gracefully.",
+            signal: 0.75,
+        })
+    }
+    out
+}

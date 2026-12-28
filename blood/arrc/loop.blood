@@ -1,0 +1,172 @@
+/// The orchestrator: sequencing, coverage, convergence and termination. It does not decide truth.
+namespace arrc
+
+/// Runs the ARRC loop on a draft.
+pub fn run_arrc(input: Input) -> Outcome {
+    let draft = arrc.text.trim(input.draft)
+    if draft.is_empty() { return reject_empty() }
+
+    let assessment = classify(draft, input)
+    let tier = effective_tier(input.metadata, assessment)
+    if tier == 0 { return bypass(move draft) }
+
+    let max_rounds = std.num.min(std.num.max(input.max_rounds, 1), max_rounds_for_tier(tier))
+    let current = draft.clone()
+    let rounds: Vec<Round> = []
+    // Abstention is judged on the round-1 sweep over every flagged dimension. In later rounds
+    // a dimension that yields nothing means the scoped revision held: counting that as
+    // abstention would make `Narrow` unreachable.
+    let abstained: Vec<Category> = []
+    let cleared: Vec<Category> = []
+
+    for n in 1..=max_rounds {
+        let g = if n == 1 {
+            generate_challenges(current, assessment.flagged_dimensions)
+        } else {
+            let dimensions = dimensions_to_recheck(rounds[rounds.len() - 1])
+            if dimensions.is_empty() { break }
+            generate_challenges(current, dimensions)
+        }
+        for d in g.abstained {
+            if n == 1 { abstained.push(d) } else { push_new(mut cleared, d) }
+        }
+        // The relay would go here. In v1 it changes nothing, so the verifier reads the challenge.
+        let verifications = verify_challenges(g.challenges, current)
+        let revision = revise_draft(current, g.challenges, verifications)
+        let accepted = verifications.any({ v => v.accepted })
+        let unchanged = revision.unchanged
+        current = revision.output.clone()
+        rounds.push(Round {
+            round: n,
+            challenges: move g.challenges,
+            verifications: move verifications,
+            revision: if unchanged { .None } else { .Some(move revision) },
+        })
+        if !accepted || unchanged { break }
+    }
+
+    let convergence = convergence_of(rounds, max_rounds)
+    let coverage = coverage_of(assessment.flagged_dimensions, move abstained, cleared, rounds)
+    resolve(Evidence {
+        original: move draft,
+        current: move current,
+        task_type: input.task_type,
+        tier,
+        rounds: move rounds,
+        convergence,
+        coverage: move coverage,
+    })
+}
+
+priv fn push_new(mut v: Vec<Category>, d: Category) {
+    if !v.contains(d) { v.push(d) }
+}
+
+/// The categories a round revised, then those it could not resolve.
+priv fn dimensions_to_recheck(last: Round) -> Vec<Category> {
+    let out: Vec<Category> = []
+    let .Some(r) = last.revision else { return out }
+    for change in r.changes {
+        for c in last.challenges {
+            if c.issue_key == change.issue_key {
+                push_new(mut out, c.category)
+                break
+            }
+        }
+    }
+    for c in last.challenges {
+        if r.unresolvable.contains(c.issue_key) { push_new(mut out, c.category) }
+    }
+    out
+}
+
+priv fn convergence_of(rounds: Vec<Round>, max_rounds: u64) -> Convergence {
+    let last = rounds[rounds.len() - 1]
+    let open = last.verifications.any({ v => v.accepted })
+    Convergence {
+        is_stable: last.revision.is_none() || !open,
+        is_oscillating: has_oscillation(rounds),
+        budget_exceeded: rounds.len() >= max_rounds && open,
+        rounds_completed: rounds.len(),
+    }
+}
+
+priv fn names(v: Vec<Category>) -> str { std.text.join([c.name() for c in v], ", ") }
+
+/// Coverage is adequate when under half the flagged dimensions abstained and at least one
+/// challenge was admissible.
+priv fn coverage_of(
+    flagged: Vec<Category>,
+    move abstained: Vec<Category>,
+    cleared: Vec<Category>,
+    rounds: Vec<Round>,
+) -> Coverage {
+    let admissible = 0
+    let verified = 0
+    for r in rounds {
+        admissible += r.challenges.len()
+        verified += r.accepted().len()
+    }
+
+    let notes: Vec<str> = []
+    if flagged.is_empty() { notes.push("No dimensions were flagged for challenge.") }
+    if !abstained.is_empty() {
+        notes.push("Abstained on dimensions: ${names(abstained)}. Challenger could not produce concrete challenges for these.")
+    }
+    if !cleared.is_empty() {
+        notes.push("Re-challenge of revised dimensions produced no admissible challenges: ${names(cleared)}. Scoped revisions held.")
+    }
+    if admissible == 0 && !flagged.is_empty() {
+        notes.push("Flagged dimensions produced zero admissible challenges.")
+    }
+    let adequate = abstained.len() * 2 < flagged.len() && admissible > 0
+    if !adequate && !flagged.is_empty() {
+        notes.push("Coverage is inadequate. Stability under weak coverage is not convergence.")
+    }
+
+    Coverage {
+        dimensions_attempted: [d for d in flagged if !abstained.contains(d)],
+        dimensions_abstained: move abstained,
+        admissible_challenges_produced: admissible,
+        verified_challenges_produced: verified,
+        coverage_adequate: adequate,
+        coverage_notes: move notes,
+    }
+}
+
+/// An outcome that never entered the loop.
+priv fn without_rounds(decision: Decision, confidence: f64, output: Option<str>, reason: str, note: str) -> Outcome {
+    let ship = decision == .Approve
+    Outcome {
+        decision,
+        confidence,
+        output: output.clone(),
+        reasons: [reason.clone()],
+        rounds: [],
+        tier: 0,
+        convergence: Convergence {
+            is_stable: ship, is_oscillating: false, budget_exceeded: false, rounds_completed: 0,
+        },
+        coverage: Coverage {
+            dimensions_attempted: [],
+            dimensions_abstained: [],
+            admissible_challenges_produced: 0,
+            verified_challenges_produced: 0,
+            coverage_adequate: ship,
+            coverage_notes: [note.clone()],
+        },
+        should_ship: ship,
+    }
+}
+
+priv fn reject_empty() -> Outcome {
+    without_rounds(.Reject, 0.2, .None, "An empty draft cannot survive challenge or ship safely.", "Empty draft.")
+}
+
+priv fn bypass(move draft: str) -> Outcome {
+    without_rounds(
+        .Approve, 0.91, .Some(move draft),
+        "ARRC bypassed. Classifier and trigger context do not indicate meaningful rebuttal risk.",
+        "Low-risk draft bypassed full loop.",
+    )
+}

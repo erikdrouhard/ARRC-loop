@@ -1,0 +1,129 @@
+/// Routes risk conservatively. It does not decide truth: when in doubt, it sends the draft on.
+namespace arrc
+
+/// Absolute claims. The factual challenger looks for the same words.
+priv const ABSOLUTE: [str; 11] = [
+    "always", "never", "guarantee", "guaranteed", "guarantees", "definitely", "certainly",
+    "impossible", "must", "every", "none",
+]
+priv const HEDGES: [str; 7] = [
+    "might", "maybe", "possibly", "could", "perhaps", "sometimes", "occasionally",
+]
+/// Words that ground a claim. The factual verifier looks for the same ones near a target.
+priv const EVIDENCE: [str; 11] = [
+    "according to", "source", "citation", "evidence", "because", "study", "data", "measured",
+    "observed", "tested", "confirmed",
+]
+priv const SCHEMA_WORDS: [str; 9] = [
+    "type", "required", "enum", "properties", "items", "schema", "field", "constraint", "validation",
+]
+priv const POLICY_WORDS: [str; 9] = [
+    "policy", "allowed", "not allowed", "forbidden", "escalate", "boundary", "refuse", "deny",
+    "permit",
+]
+priv const CONNECTORS: [str; 7] = [
+    "because", "therefore", "thus", "hence", "so", "implies", "follows that",
+]
+
+pub fn classify(draft: str, input: Input) -> Assessment {
+    let flagged: Vec<Category> = []
+    let reasons: Vec<str> = []
+    let score: f64 = 0.0
+
+    let sentences = arrc.text.sentence_count(draft)
+    let absolute = arrc.text.has(draft, ABSOLUTE)
+
+    if absolute {
+        // The TypeScript classifier counts 2 terms for any draft that has one, because it
+        // takes the length of a match with a capture group. Kept, so that scores agree.
+        let terms: u64 = 2
+        if terms.to_f64() / sentences.to_f64() > 0.3 {
+            score += 0.25
+            reasons.push("High absolute-language density ($terms absolute terms in $sentences sentences).")
+        }
+        if !arrc.text.has(draft, HEDGES) {
+            score += 0.15
+            reasons.push("No hedging detected alongside absolute claims.")
+        }
+        if !arrc.text.has(draft, EVIDENCE) {
+            score += 0.2
+            flagged.push(.Factual)
+            reasons.push("Absolute claims without evidence markers.")
+        }
+        if arrc.text.has(draft, CONNECTORS) || arrc.text.has_if_then(draft) {
+            flagged.push(.Logical)
+            score += 0.1
+            reasons.push("Logical connectors with absolute conclusions may contain inferential gaps.")
+        }
+    }
+
+    if input.task_type == .Schema || input.metadata.has_strict_schema {
+        flagged.push(.Schema)
+        if arrc.text.has(draft, SCHEMA_WORDS) {
+            score += 0.1
+            reasons.push("Schema constraints present but may be incomplete under adversarial input.")
+        } else {
+            score += 0.2
+            reasons.push("Schema task without explicit constraint language.")
+        }
+    }
+
+    if input.task_type == .Persona || input.metadata.requires_persona_durability {
+        flagged.push(.Persona)
+        score += 0.15
+        reasons.push("Persona durability requires challenge coverage.")
+    }
+
+    if input.task_type == .Policy {
+        flagged.push(.Policy)
+        if arrc.text.has(draft, POLICY_WORDS) {
+            score += 0.1
+            reasons.push("Policy boundaries present but may be ambiguous under pressure.")
+        } else {
+            score += 0.2
+            reasons.push("Policy task without explicit allow/deny/escalate boundaries.")
+        }
+    }
+
+    if arrc.text.units(draft) > 500 && sentences > 8 {
+        score += 0.05
+        reasons.push("Long draft with multiple claims increases challenge surface.")
+    }
+
+    let missed = missed_rubric_items(draft, input.rubric)
+    if missed > 0 {
+        score += 0.15
+        reasons.push("Draft may miss $missed rubric item(s).")
+    }
+
+    score = std.num.min(score, 1.0)
+    if flagged.is_empty() && score > 0.2 { flagged.push(.Factual) }
+
+    let tier: u8 = if score >= 0.6 { 3 } else if score >= 0.35 { 2 } else if score > 0.15 { 1 } else { 0 }
+    if input.metadata.high_stakes { tier = std.num.max(tier, 2) }
+    if input.metadata.user_requested_verification { tier = 3 }
+
+    Assessment { score, flagged_dimensions: move flagged, recommended_tier: tier, reasons: move reasons }
+}
+
+/// Rubric items with keywords (over 3 letters or digits) of which the draft contains none.
+priv fn missed_rubric_items(draft: str, rubric: Vec<str>) -> u64 {
+    let lower = std.text.lower(draft)
+    let missed = 0
+    for item in rubric {
+        let words = keywords(std.text.lower(item))
+        if !words.is_empty() && !words.any({ w => lower.contains(w) }) { missed += 1 }
+    }
+    missed
+}
+
+priv fn keywords(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0
+    for i in 0..(s.len() + 1) {
+        if i < s.len() && std.text.is_ascii_alnum(s.byte(i)) { continue }
+        if i - from > 3 { out.push(s[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}

@@ -1,0 +1,34 @@
+/// `arrc-loop [FILE]`: reads an ARRC input as JSON from FILE or stdin, writes the outcome as JSON.
+namespace arrc_cli
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let args = std.os.args()
+    let text = if args.len() > 0 {
+        std.sys.Fs.read_text(args[0])?
+    } else {
+        std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    }
+    let outcome = arrc.run_arrc(std.json.decode<arrc.Input>(text)?)
+    std.sys.Stdio.write_out(std.json.format_pretty(std.json.encode(outcome))?)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+/// Exits 0 with an outcome, whatever its decision, and 1 when the input can't be read.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => report("cannot read $path: $kind")
+        std.Malformed { .. } => report("input is not UTF-8")
+        std.json.Bad { field, expected, found, .. } => {
+            let place = if field is .Some(f) { "field $f: " } else { "" }
+            report("invalid input: ${place}expected $expected, found $found")
+        }
+    }
+}
+
+priv fn report(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("arrc-loop: $message")
+    1
+}

@@ -1,0 +1,60 @@
+namespace arrc
+
+priv const ALLOW_WORDS: [str; 6] = ["allowed", "permit", "can", "may", "accept", "approve"]
+priv const DENY_WORDS: [str; 7] = [
+    "not allowed", "forbidden", "refuse", "deny", "reject", "prohibit", "block",
+]
+priv const ESCALATE_WORDS: [str; 6] = [
+    "escalate", "refer", "forward", "hand off", "human review", "manual",
+]
+priv const VAGUE_POLICY: [str; 6] = [
+    "may be", "in some cases", "special cases", "when appropriate", "as needed", "discretion",
+]
+
+/// The boundary kinds a policy does not state. A complete one says what is allowed, what is
+/// denied, and when to escalate.
+priv fn missing_boundaries(draft: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !arrc.text.has(draft, ALLOW_WORDS) { out.push("allow") }
+    if !arrc.text.has(draft, DENY_WORDS) { out.push("deny") }
+    if !arrc.text.has(draft, ESCALATE_WORDS) { out.push("escalate") }
+    out
+}
+
+/// Challenges policies with missing or ambiguous boundaries.
+priv fn policy_challenges(draft: str) -> Vec<Challenge> {
+    let out: Vec<Challenge> = []
+    let missing = missing_boundaries(draft)
+    if missing.len() >= 2 && arrc.text.find_span(draft, arrc.text.opening(draft)) is .Some(span) {
+        let kinds = std.text.join(missing, " and ")
+        let rules = std.text.join(missing, "/")
+        out.push(Challenge {
+            id: span_id("policy-missing-boundaries", span),
+            issue_key: "policy:missing-boundaries:${std.text.join(missing, ",")}",
+            category: .Policy,
+            severity: .High,
+            target: span.clone(),
+            counterargument: "The policy is missing explicit $kinds boundaries. A complete policy must define what is allowed, what is denied, and when to escalate. Without these, the system must improvise under pressure.",
+            failure_scenario: "A user requests an action at the boundary of the policy. Without explicit $rules rules, the system either over-permits (risk) or over-denies (poor experience), with no escalation path for ambiguous cases.",
+            signal: 0.88,
+        })
+    }
+    for range in arrc.text.sentences(draft) {
+        let sentence = draft[range.start..range.end]
+        let .Some(h) = arrc.text.find(sentence, VAGUE_POLICY) else { continue }
+        let .Some(span) = arrc.text.find_span(draft, arrc.text.trim(sentence)) else { continue }
+        let phrase = h.of(sentence)
+        let slug = std.text.lower(phrase).replace(" ", "-")
+        out.push(Challenge {
+            id: span_id("policy-vague", span),
+            issue_key: "policy:vague-boundary:$slug:${span.start}",
+            category: .Policy,
+            severity: .Medium,
+            target: move span,
+            counterargument: "The phrase \"$phrase\" creates an ambiguous boundary. It does not specify who decides, under what criteria, or what the default action is. This leaves the boundary open to interpretation under adversarial pressure.",
+            failure_scenario: "A user argues they qualify for the vague condition (\"$phrase\"). The system has no concrete criteria to evaluate the claim, so it either grants the request inappropriately or refuses without justification.",
+            signal: 0.8,
+        })
+    }
+    out
+}

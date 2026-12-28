@@ -1,0 +1,51 @@
+/// Challenge generation. Precision over recall: a dimension with no concrete challenge is
+/// reported as abstained rather than faked, and no challenger relies on the verifier to clean up.
+namespace arrc
+
+pub struct Generated {
+    pub challenges: Vec<Challenge>
+    pub abstained: Vec<Category>
+}
+
+pub fn generate_challenges(draft: str, dimensions: Vec<Category>) -> Generated {
+    let challenges: Vec<Challenge> = []
+    let abstained: Vec<Category> = []
+    for d in dimensions {
+        let found = [c for c in move challenge_dimension(draft, d) if c.is_admissible()]
+        if found.is_empty() { abstained.push(d) }
+        for c in move found { challenges.push(move c) }
+    }
+    Generated { challenges: move challenges, abstained: move abstained }
+}
+
+priv fn challenge_dimension(draft: str, d: Category) -> Vec<Challenge> {
+    match d {
+        .Factual => factual_challenges(draft),
+        .Logical => logical_challenges(draft),
+        .Schema => schema_challenges(draft),
+        .Persona => persona_challenges(draft),
+        .Policy => policy_challenges(draft),
+    }
+}
+
+priv const FILLER: [str; 5] = [
+    "this seems wrong", "this could be better", "this is risky", "this feels overconfident",
+    "needs improvement",
+]
+
+priv fn is_filler(s: str) -> bool {
+    let t = arrc.text.trim(s)
+    if arrc.text.units(t) < 20 { return true }
+    for f in FILLER {
+        if std.text.eq_ignore_ascii_case(t, f) { return true }
+    }
+    false
+}
+
+/// Whether a challenge points at real text, has an issue key, and argues something specific.
+pub fn Challenge.is_admissible(c: Challenge) -> bool {
+    !arrc.text.trim(c.target.text).is_empty() && !arrc.text.trim(c.issue_key).is_empty() &&
+        !is_filler(c.counterargument) && !is_filler(c.failure_scenario)
+}
+
+priv fn span_id(prefix: str, s: Span) -> str { "$prefix:${s.start}-${s.end}" }
