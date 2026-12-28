@@ -1,0 +1,98 @@
+/// The resolver has workflow authority, not truth authority: it decides whether the loop
+/// reached a justified termination state.
+///
+/// Core invariant: stability without adequate challenge coverage is not convergence.
+namespace arrc
+
+/// Everything the loop knows when it stops.
+pub struct Evidence {
+    pub original: str
+    pub current: str
+    pub task_type: TaskType
+    pub tier: u8
+    pub rounds: Vec<Round>
+    pub convergence: Convergence
+    pub coverage: Coverage
+}
+
+/// Whether an issue verified in one round was verified again in a later one.
+pub fn has_oscillation(rounds: Vec<Round>) -> bool {
+    let seen: Set<str> = []
+    for r in rounds {
+        let keys = [move c.issue_key for c in move r.accepted()]
+        if keys.any({ k => seen.contains(k) }) { return true }
+        for k in move keys { let _ = seen.insert(move k) }
+    }
+    false
+}
+
+priv fn decide(e: Evidence, verified: Vec<Challenge>) -> Decision {
+    let changed = e.current != e.original
+    if e.convergence.is_stable && !e.coverage.coverage_adequate { return .Escalate }
+    if e.convergence.is_oscillating || e.convergence.budget_exceeded { return .Escalate }
+    if verified.is_empty() && e.coverage.coverage_adequate { return .Approve }
+
+    if verified.any({ c => c.severity == .High }) {
+        if e.task_type == .Schema || e.task_type == .Policy || e.tier == 3 { return .Escalate }
+        if !changed { return .Reject }
+    }
+    if unresolved_in_last(e.rounds) { return .Revise }
+    if changed && e.convergence.is_stable { .Narrow } else { .Revise }
+}
+
+priv fn unresolved_in_last(rounds: Vec<Round>) -> bool {
+    if rounds.is_empty() { return false }
+    if rounds[rounds.len() - 1].revision is .Some(r) { !r.unresolvable.is_empty() } else { false }
+}
+
+priv fn confidence_in(d: Decision, verified: Vec<Challenge>) -> f64 {
+    let points: u64 = 0
+    for c in verified {
+        points += match c.severity { .High => 3, .Medium => 2, .Low => 1 }
+    }
+    let score = points.to_f64()
+    match d {
+        .Approve => 0.9,
+        .Narrow => std.num.max(0.62, 0.88 - score * 0.04),
+        .Revise => std.num.max(0.3, 0.68 - score * 0.05),
+        .Escalate => std.num.max(0.25, 0.6 - score * 0.04),
+        .Reject => std.num.max(0.2, 0.55 - score * 0.04),
+    }
+}
+
+pub fn resolve(move e: Evidence) -> Outcome {
+    let verified: Vec<Challenge> = []
+    for r in e.rounds {
+        for c in move r.accepted() { verified.push(move c) }
+    }
+    let decision = decide(e, verified)
+
+    let reasons: Vec<str> = []
+    if verified.is_empty() && e.coverage.coverage_adequate {
+        reasons.push("No verified challenge survived. Draft is stable under adequate coverage.")
+    }
+    for c in verified {
+        reasons.push("Verified challenge [${c.issue_key}]: ${arrc.text.clip(c.counterargument, 100)}")
+    }
+    if !e.coverage.coverage_adequate {
+        reasons.push("Stability without adequate challenge coverage is not convergence. Coverage notes: ${std.text.join(e.coverage.coverage_notes, "; ")}")
+    }
+    if e.convergence.is_oscillating {
+        reasons.push("Oscillation detected: same issueKey reappeared after revision.")
+    }
+    if e.convergence.budget_exceeded {
+        reasons.push("Budget exceeded: maximum rounds reached without convergence.")
+    }
+
+    Outcome {
+        decision,
+        confidence: confidence_in(decision, verified),
+        output: if decision == .Reject { .None } else { .Some(e.current.clone()) },
+        reasons: move reasons,
+        rounds: e.rounds.clone(),
+        tier: e.tier,
+        convergence: e.convergence,
+        coverage: e.coverage.clone(),
+        should_ship: decision is .Approve | .Narrow,
+    }
+}

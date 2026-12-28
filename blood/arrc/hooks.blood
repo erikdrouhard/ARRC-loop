@@ -1,0 +1,26 @@
+/// Tier selection: how hard the loop challenges a draft.
+///
+/// - 0 bypasses the loop, 1 is one light pass, 2 is the standard loop.
+/// - 3 is the deep loop: broader coverage and stricter escalation, not lower proof standards.
+namespace arrc
+
+/// The tier the caller's context asks for.
+pub fn select_tier(c: TriggerContext) -> u8 {
+    if c.user_requested_verification || c.has_strict_schema || c.requires_persona_durability {
+        3
+    } else if c.high_stakes || c.used_tools || c.agent_disagreement || c.low_confidence {
+        2
+    } else {
+        0
+    }
+}
+
+/// The higher of the context's tier and the classifier's.
+pub fn effective_tier(c: TriggerContext, a: Assessment) -> u8 {
+    std.num.max(select_tier(c), a.recommended_tier)
+}
+
+pub fn should_trigger(c: TriggerContext, a: Assessment) -> bool { effective_tier(c, a) > 0 }
+
+/// A tier allows as many rounds as its number.
+pub fn max_rounds_for_tier(tier: u8) -> u64 { tier.to_u64() }

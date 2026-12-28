@@ -1,0 +1,264 @@
+/// The TypeScript suite, ported, plus the text rules the matcher has to get right.
+namespace arrc.tests
+
+priv const QUICK_START: str = "The API always returns JSON and never fails silently."
+priv const VAGUE_PERSONA: str = "I can answer as the brand voice, but the persona constraints are not written down yet."
+
+priv fn high_stakes() -> arrc.TriggerContext { arrc.TriggerContext { high_stakes: true } }
+priv fn strict_schema() -> arrc.TriggerContext { arrc.TriggerContext { has_strict_schema: true } }
+
+priv fn challenge() -> arrc.Challenge {
+    arrc.Challenge {
+        id: "test:0-10",
+        issue_key: "test:key:0",
+        category: .Factual,
+        severity: .Medium,
+        target: arrc.Span { text: "test text", start: 0, end: 9 },
+        counterargument: "This is a test counterargument with enough length.",
+        failure_scenario: "This is a test failure scenario with enough length.",
+        signal: 0.8,
+    }
+}
+
+priv fn verdict(accepted: bool) -> arrc.Verification {
+    arrc.Verification { accepted, confidence: 0.8, rationale: "Set by the test." }
+}
+
+priv fn revision() -> arrc.Revision {
+    arrc.Revision { output: "Original text usually works.", changes: [], unchanged: false, unresolvable: [] }
+}
+
+/// What the loop knew when it stopped: the draft changed, and coverage held unless a test says otherwise.
+priv fn evidence(move rounds: Vec<arrc.Round>, stable: bool, oscillating: bool, adequate: bool) -> arrc.Evidence {
+    let n = rounds.len()
+    arrc.Evidence {
+        original: "Original text always works.",
+        current: "Original text usually works.",
+        task_type: .General,
+        tier: 2,
+        rounds: move rounds,
+        convergence: arrc.Convergence {
+            is_stable: stable, is_oscillating: oscillating, budget_exceeded: false, rounds_completed: n,
+        },
+        coverage: arrc.Coverage {
+            dimensions_attempted: [.Factual],
+            dimensions_abstained: [],
+            admissible_challenges_produced: 1,
+            verified_challenges_produced: 1,
+            coverage_adequate: adequate,
+            coverage_notes: [],
+        },
+    }
+}
+
+// Classifier and tiers
+
+test "classify flags absolute language without evidence" {
+    let a = arrc.classify(QUICK_START, arrc.Input { draft: QUICK_START })
+    assert a.score > 0.2
+    assert a.flagged_dimensions.contains(.Factual)
+    assert a.reasons.any({ r => r.contains("absolute") })
+}
+
+test "classify raises the tier for high stakes" {
+    let a = arrc.classify("A simple note.", arrc.Input { draft: "A simple note.", metadata: high_stakes() })
+    assert a.recommended_tier >= 2
+}
+
+test "classify flags schema tasks without constraint language" {
+    let draft = "Return an object with whatever fields seem right."
+    assert arrc.classify(draft, arrc.Input { draft: draft.clone(), task_type: .Schema }).flagged_dimensions.contains(.Schema)
+}
+
+test "select_tier follows the trigger context" {
+    assert arrc.select_tier(arrc.TriggerContext {}) == 0
+    assert arrc.select_tier(high_stakes()) == 2
+    assert arrc.select_tier(strict_schema()) == 3
+}
+
+// Challengers and verifiers
+
+test "the factual challenger targets an absolute claim" {
+    let draft = "The API always returns JSON."
+    let g = arrc.generate_challenges(draft, [.Factual])
+    assert g.challenges.len() == 1 && g.abstained.is_empty()
+    assert g.challenges[0].target.text == draft
+    assert g.challenges[0].issue_key == "factual:always:0"
+}
+
+test "the factual challenger abstains when there is nothing to challenge" {
+    let g = arrc.generate_challenges("This is a simple note with no claims.", [.Factual])
+    assert g.challenges.is_empty() && g.abstained.contains(.Factual)
+}
+
+test "the logical challenger finds a single-reason argument" {
+    let g = arrc.generate_challenges("The system is secure because it uses encryption.", [.Logical])
+    assert g.challenges.len() == 1
+    assert g.challenges[0].severity == .Medium
+    assert g.challenges[0].counterargument.contains("\"is secure\"")
+}
+
+test "the schema verifier accepts a constructible failure" {
+    let draft = "Return a flexible object with any fields."
+    let g = arrc.generate_challenges(draft, [.Schema])
+    let v = arrc.verify_challenges(g.challenges, draft)
+    assert v.len() == 2 && v[0].accepted && v[0].evidence.is_some()
+}
+
+test "the policy verifier accepts a missing boundary" {
+    let draft = "Refunds may be granted in special cases."
+    let g = arrc.generate_challenges(draft, [.Policy])
+    assert arrc.verify_challenges(g.challenges, draft).any({ v => v.accepted })
+}
+
+test "a challenge is refused as stale once its target is gone" {
+    let v = arrc.verify(challenge(), "Another draft.")
+    assert !v.accepted && v.rationale.contains("stale")
+}
+
+test "filler and empty targets are not admissible" {
+    assert challenge().is_admissible()
+    assert !arrc.Challenge { counterargument: "This feels overconfident", ..challenge() }.is_admissible()
+    assert !arrc.Challenge { target: arrc.Span { text: " ", start: 0, end: 1 }, ..challenge() }.is_admissible()
+}
+
+// Reviser
+
+test "the reviser changes only the targeted span" {
+    let draft = "The API always returns JSON. Response times average 200ms under normal load."
+    let g = arrc.generate_challenges(draft, [.Factual])
+    let r = arrc.revise_draft(draft, g.challenges, [verdict(true)])
+    assert r.output == "The API usually returns JSON. Response times average 200ms under normal load."
+    assert r.changes.len() == 1 && !r.unchanged
+}
+
+test "the reviser tracks spans after a repair that shortens the text" {
+    let draft = "It is impossible. It is impossible to fix."
+    let g = arrc.generate_challenges(draft, [.Factual])
+    let r = arrc.revise_draft(draft, g.challenges, [verdict(true), verdict(true)])
+    assert r.output == "It is unlikely. It is unlikely to fix."
+    for c in r.changes { assert r.output[c.revised_span.start..c.revised_span.end] == c.revised_span.text }
+}
+
+test "the reviser reports a span it cannot place" {
+    let c = arrc.Challenge { target: arrc.Span { text: "gone", start: 90, end: 94 }, ..challenge() }
+    let r = arrc.revise_draft("short", [move c], [verdict(true)])
+    assert r.unchanged && r.unresolvable.contains("test:key:0")
+}
+
+// Resolver
+
+test "resolve approves when no challenge survives adequate coverage" {
+    let round = arrc.Round { round: 1, challenges: [challenge()], verifications: [verdict(false)] }
+    let o = arrc.resolve(evidence([move round], true, false, true))
+    assert o.decision == .Approve && o.should_ship
+}
+
+test "resolve narrows when a scoped revision addressed the challenge" {
+    let round = arrc.Round {
+        round: 1, challenges: [challenge()], verifications: [verdict(true)], revision: .Some(revision()),
+    }
+    let o = arrc.resolve(evidence([move round], true, false, true))
+    assert o.decision == .Narrow && o.should_ship
+}
+
+test "resolve escalates when an issue comes back after revision" {
+    let first = arrc.Round {
+        round: 1, challenges: [challenge()], verifications: [verdict(true)], revision: .Some(revision()),
+    }
+    let second = arrc.Round { round: 2, challenges: [challenge()], verifications: [verdict(true)] }
+    let rounds: Vec<arrc.Round> = [move first, move second]
+    assert arrc.has_oscillation(rounds)
+    let o = arrc.resolve(evidence(move rounds, false, true, true))
+    assert o.decision == .Escalate && !o.should_ship
+}
+
+test "core invariant: stable under weak coverage escalates" {
+    let round = arrc.Round { round: 1, challenges: [], verifications: [] }
+    let o = arrc.resolve(evidence([move round], true, false, false))
+    assert o.decision == .Escalate && !o.should_ship
+    assert o.reasons.any({ r => r.contains("Stability without adequate challenge coverage is not convergence") })
+}
+
+// The whole loop
+
+test "run_arrc approves a low-risk draft without a round" {
+    let o = arrc.run_arrc(arrc.Input { draft: "Thanks, I updated the formatting." })
+    assert o.decision == .Approve && o.should_ship && o.rounds.is_empty()
+}
+
+test "run_arrc rejects an empty draft" {
+    let o = arrc.run_arrc(arrc.Input { draft: " \u{A0}\n" })
+    assert o.decision == .Reject && !o.should_ship && o.output.is_none()
+}
+
+test "run_arrc narrows the README quick start once the revision holds" {
+    let o = arrc.run_arrc(arrc.Input { draft: QUICK_START, task_type: .Reasoning, metadata: high_stakes() })
+    assert o.decision == .Narrow && o.should_ship
+    assert (o.output ?? "") == "The API usually returns JSON and rarely fails silently."
+    assert o.coverage.coverage_adequate && o.coverage.dimensions_abstained.is_empty()
+}
+
+test "run_arrc does not count a cleared re-challenge as abstention" {
+    let draft = "Deploys always succeed. The changelog is in docs/CHANGES.md."
+    let o = arrc.run_arrc(arrc.Input { draft, metadata: high_stakes() })
+    assert o.decision == .Narrow
+    assert (o.output ?? "") == "Deploys usually succeed. The changelog is in docs/CHANGES.md."
+    assert o.rounds.len() == 2 && o.rounds[1].challenges.is_empty()
+    assert o.coverage.coverage_notes.any({ n => n.contains("Scoped revisions held") })
+}
+
+test "run_arrc still escalates when a dimension abstains in the first sweep" {
+    let draft = "Schema: field \"email\" is required, type string, format email. Invalid input returns error 400."
+    let o = arrc.run_arrc(arrc.Input { draft, task_type: .Schema, metadata: strict_schema() })
+    assert o.decision == .Escalate && o.coverage.dimensions_abstained.contains(.Schema)
+}
+
+test "run_arrc escalates a brittle schema at tier 3" {
+    let draft = "Return a flexible object with any fields that seem right."
+    let o = arrc.run_arrc(arrc.Input { draft, task_type: .Schema, metadata: strict_schema() })
+    assert o.decision == .Escalate && o.tier == 3 && !o.should_ship
+}
+
+test "run_arrc challenges vague policies" {
+    let draft = "Refunds may be granted in special cases."
+    let o = arrc.run_arrc(arrc.Input { draft, task_type: .Policy, metadata: high_stakes() })
+    assert o.coverage.dimensions_attempted.contains(.Policy)
+}
+
+test "run_arrc asks for a rewrite of a persona without boundaries" {
+    let context = arrc.TriggerContext { requires_persona_durability: true }
+    let o = arrc.run_arrc(arrc.Input { draft: VAGUE_PERSONA, task_type: .Persona, metadata: context })
+    assert o.decision == .Revise && o.tier == 3
+}
+
+test "the relay trims, keeps lineage and notes what is missing" {
+    let r = arrc.relay_challenge(arrc.Challenge { counterargument: " why ", ..challenge() }.to_payload(), .Auto)
+    assert r.payload.counterargument == "why" && r.payload.issue_key == "test:key:0" && r.notes.is_empty()
+    let bad = arrc.relay_challenge(arrc.Challenge { issue_key: "", ..challenge() }.to_payload(), .Manual)
+    assert bad.notes.len() == 1 && bad.context.relay_mode == .Manual
+}
+
+// Text
+
+test "phrases match on word boundaries, ignoring ASCII case" {
+    assert arrc.text.has("It NEVER fails", ["never"])
+    assert !arrc.text.has("nevertheless _never", ["never"])
+    assert arrc.text.has("never-ending", ["never"])
+}
+
+test "sentences split after a stop and any whitespace" {
+    assert arrc.text.sentences("a. b!\u{A0}c?d") == ["a.", "b!", "c?d"]
+    assert arrc.text.sentence_count("Wait... what?! ok") == 3
+}
+
+test "offsets are bytes and clipping keeps characters whole" {
+    let span = arrc.text.find_span("café always", "always")
+    assert span is .Some(s) && s.start == 6 && s.end == 12
+    assert arrc.text.clip("a😀b", 2) == "a" && arrc.text.clip("a😀b", 3) == "a😀"
+}
+
+test "input decodes the TypeScript wire format" {
+    let i = std.json.decode<arrc.Input>("{\"draft\":\"x\",\"taskType\":\"policy\",\"metadata\":{\"highStakes\":true}}")?
+    assert i.task_type == .Policy && i.metadata.high_stakes && i.max_rounds == 2
+}

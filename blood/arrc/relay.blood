@@ -1,0 +1,67 @@
+/// The relay carries challenges and revisions between stages. It does not invent arguments or
+/// drop material content; it normalizes shape and keeps the target span and issue lineage.
+namespace arrc
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase")
+pub enum RelayMode { Auto, Manual }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct RelayPayload {
+    pub issue_key: str
+    pub category: Category
+    pub target: Span
+    pub counterargument: str
+    pub failure_scenario: str
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct RelayContext {
+    pub relay_mode: RelayMode
+    pub identity_masked: bool
+    pub normalized_fields: Vec<str>
+    pub lineage_preserved: bool
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct RelayResult {
+    pub payload: RelayPayload
+    pub context: RelayContext
+    @std.Json(omit_empty) pub notes: Vec<str> = []
+}
+
+pub fn Challenge.to_payload(c: Challenge) -> RelayPayload {
+    RelayPayload {
+        issue_key: c.issue_key.clone(),
+        category: c.category,
+        target: c.target.clone(),
+        counterargument: c.counterargument.clone(),
+        failure_scenario: c.failure_scenario.clone(),
+    }
+}
+
+/// Relays a revision into the next pass.
+pub fn relay_revision(p: RelayPayload, mode: RelayMode) -> RelayResult {
+    RelayResult {
+        payload: RelayPayload {
+            issue_key: p.issue_key.clone(),
+            category: p.category,
+            target: p.target.clone(),
+            counterargument: arrc.text.trim(p.counterargument),
+            failure_scenario: arrc.text.trim(p.failure_scenario),
+        },
+        context: RelayContext {
+            relay_mode: mode,
+            identity_masked: true,
+            normalized_fields: ["target", "counterargument", "failureScenario"],
+            lineage_preserved: true,
+        },
+    }
+}
+
+/// Relays a challenge to the verifier, noting a missing issue key or an empty target.
+pub fn relay_challenge(p: RelayPayload, mode: RelayMode) -> RelayResult {
+    let r = relay_revision(p, mode)
+    if p.issue_key.is_empty() { r.notes.push("Warning: issueKey missing, lineage may be broken.") }
+    if arrc.text.trim(p.target.text).is_empty() { r.notes.push("Warning: target span is empty.") }
+    r
+}

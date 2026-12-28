@@ -1,0 +1,312 @@
+/// Phrase matching over drafts. Every pattern the loop uses is a list of phrases that must
+/// sit on word boundaries, ignoring ASCII case, so one matcher serves all stages.
+/// Whitespace and length limits follow JavaScript, to decide exactly as the TypeScript package does.
+namespace arrc.text
+
+/// A match: half-open byte offsets.
+@derive(Copy, Eq)
+pub struct Hit {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn Hit.of(h: Hit, s: str) -> str { s[h.start..h.end].clone() }
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+priv fn word_at(s: str, i: u64) -> bool { i < s.len() && is_word(s.byte(i)) }
+
+priv fn is_boundary(s: str, i: u64) -> bool {
+    let before = i > 0 && is_word(s.byte(i - 1))
+    before != word_at(s, i)
+}
+
+/// The first phrase in `phrases` that matches at `at` and ends on a word boundary.
+priv fn phrase_at(s: str, at: u64, phrases: [str]) -> Option<Hit> {
+    if !is_boundary(s, at) { return .None }
+    for p in phrases {
+        let end = at + p.len()
+        if end > s.len() || !is_boundary(s, end) { continue }
+        let same = for i in 0..p.len() {
+            if std.text.ascii_lower(s.byte(at + i)) != p.byte(i) { break false }
+        } else { true }
+        if same { return .Some(Hit { start: at, end }) }
+    }
+    .None
+}
+
+/// The leftmost match at or after `from`. Phrases are lowercase.
+pub fn find_from(s: str, from: u64, phrases: [str]) -> Option<Hit> {
+    for i in from..s.len() {
+        if phrase_at(s, i, phrases) is .Some(h) { return .Some(h) }
+    }
+    .None
+}
+
+pub fn find(s: str, phrases: [str]) -> Option<Hit> { find_from(s, 0, phrases) }
+
+pub fn has(s: str, phrases: [str]) -> bool { find(s, phrases).is_some() }
+
+/// Every match of `phrases` replaced by `with`.
+pub fn replace(s: str, phrases: [str], with: str) -> str {
+    let out = ""
+    let at = 0
+    while find_from(s, at, phrases) is .Some(h) {
+        out.push(s[at..h.start])
+        out.push(with)
+        at = h.end
+    }
+    out.push(s[at..])
+    out
+}
+
+/// Every match of `phrases` followed by `suffix`.
+pub fn append_after(s: str, phrases: [str], suffix: str) -> str {
+    let out = ""
+    let at = 0
+    while find_from(s, at, phrases) is .Some(h) {
+        out.push(s[at..h.end])
+        out.push(suffix)
+        at = h.end
+    }
+    out.push(s[at..])
+    out
+}
+
+/// Bytes of the whitespace character at `i`, or 0. This is JavaScript's `\s`.
+pub fn space_len(s: str, i: u64) -> u64 {
+    if i >= s.len() { return 0 }
+    let b = s.byte(i)
+    if b == ' ' || (b >= 9 && b <= 13) { return 1 }
+    if b < 128 || !s.is_char_boundary(i) { return 0 }
+    let d = std.text.decode_char(s, i)
+    let c: u32 = d.c
+    let space = c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+        c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+    if space { d.len } else { 0 }
+}
+
+priv fn skip_space(s: str, from: u64) -> u64 {
+    let i = from
+    while space_len(s, i) > 0 { i += space_len(s, i) }
+    i
+}
+
+pub fn trim(s: str) -> str {
+    let start = skip_space(s, 0)
+    let end = start
+    let i = start
+    while i < s.len() {
+        let n = space_len(s, i)
+        if n > 0 {
+            i += n
+        } else {
+            i += 1
+            end = i
+        }
+    }
+    s[start..end].clone()
+}
+
+/// Splits after `.`, `!` or `?` when whitespace follows, dropping that whitespace.
+pub fn sentences(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0
+    let i = 1
+    while i < s.len() {
+        let end = if is_stop(s.byte(i - 1)) { skip_space(s, i) } else { i }
+        if end > i {
+            out.push(s[from..i].clone())
+            from = end
+            i = end
+        }
+        i += 1
+    }
+    out.push(s[from..].clone())
+    out
+}
+
+priv fn is_stop(b: u8) -> bool { b == '.' || b == '!' || b == '?' }
+
+/// The number of non-blank pieces between runs of `.`, `!` and `?`, at least 1.
+pub fn sentence_count(s: str) -> u64 {
+    let n: u64 = 0
+    let blank = true
+    let i = 0
+    while i < s.len() {
+        let space = space_len(s, i)
+        if is_stop(s.byte(i)) {
+            blank = true
+        } else if space == 0 && blank {
+            blank = false
+            n += 1
+        }
+        i += std.num.max(space, 1)
+    }
+    std.num.max(n, 1)
+}
+
+/// The text before the first `.`, `!`, `?` or newline, trimmed.
+pub fn opening(s: str) -> str {
+    let t = trim(s)
+    for i in 0..t.len() {
+        if is_stop(t.byte(i)) || t.byte(i) == '\n' { return trim(t[..i]) }
+    }
+    t
+}
+
+/// One of `firsts`, whitespace, then one of `seconds`: the match of the second phrase.
+pub fn find_pair(s: str, firsts: [str], seconds: [str]) -> Option<Hit> {
+    let at = 0
+    while find_from(s, at, firsts) is .Some(first) {
+        let next = skip_space(s, first.end)
+        if next > first.end && phrase_at(s, next, seconds) is .Some(second) {
+            return .Some(second)
+        }
+        at = first.end
+    }
+    .None
+}
+
+/// One of `phrases` directly before "because": where the phrase lies.
+pub fn find_before_because(s: str, phrases: [str]) -> Option<Hit> {
+    let at = 0
+    while find_from(s, at, phrases) is .Some(h) {
+        let next = skip_space(s, h.end)
+        if next > h.end && phrase_at(s, next, ["because"]).is_some() { return .Some(h) }
+        at = h.end
+    }
+    .None
+}
+
+/// `VERB WORD because`: where the whole match, the verb and the word lie.
+@derive(Copy)
+pub struct Because {
+    pub verb: Hit
+    pub word: Hit
+    pub end: u64
+}
+
+pub fn find_because(s: str, verbs: [str]) -> Option<Because> {
+    let at = 0
+    while find_from(s, at, verbs) is .Some(verb) {
+        let from = skip_space(s, verb.end)
+        let to = from
+        while word_at(s, to) { to += 1 }
+        let next = skip_space(s, to)
+        if from > verb.end && to > from && next > to && phrase_at(s, next, ["because"]) is .Some(b) {
+            return .Some(Because { verb, word: Hit { start: from, end: to }, end: b.end })
+        }
+        at = verb.end
+    }
+    .None
+}
+
+/// `if ... then` on one line, with at least one character between them.
+pub fn has_if_then(s: str) -> bool {
+    let at = 0
+    while find_from(s, at, ["if"]) is .Some(first) {
+        at = first.end
+        if at == s.len() || s.byte(at) != ' ' { continue }
+        let line = s[..line_end(s, at)]
+        let from = at + 2
+        while find_from(line, from, ["then"]) is .Some(h) {
+            if h.start > at + 2 && line.byte(h.start - 1) == ' ' { return true }
+            from = h.end
+        }
+    }
+    false
+}
+
+/// The offset of the first line terminator at or after `from`, or the end of `s`.
+priv fn line_end(s: str, from: u64) -> u64 {
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if b == '\n' || b == '\r' || s.matches_at(i, "\u{2028}") || s.matches_at(i, "\u{2029}") {
+            return i
+        }
+    }
+    s.len()
+}
+
+/// UTF-16 code units in `s`: what JavaScript's `length` counts.
+pub fn units(s: str) -> u64 {
+    let n = 0
+    for c in s.chars() { n += if c > 0xFFFF { 2 } else { 1 } }
+    n
+}
+
+/// The offset at most `n` UTF-16 units after `from`, on a character boundary.
+pub fn forward(s: str, from: u64, n: u64) -> u64 {
+    let i = from
+    let left = n
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let w: u64 = if d.len == 4 { 2 } else { 1 }
+        if w > left { break }
+        left -= w
+        i += d.len
+    }
+    i
+}
+
+/// The offset at most `n` UTF-16 units before `from`, on a character boundary.
+pub fn backward(s: str, from: u64, n: u64) -> u64 {
+    let i = from
+    let left = n
+    while i > 0 {
+        let prev = s.floor_char_boundary(i - 1)
+        let w: u64 = if i - prev == 4 { 2 } else { 1 }
+        if w > left { break }
+        left -= w
+        i = prev
+    }
+    i
+}
+
+/// At most the first `n` UTF-16 units of `s`.
+pub fn clip(s: str, n: u64) -> str { s[..forward(s, 0, n)].clone() }
+
+/// The first occurrence of `needle` in `draft`.
+pub fn find_span(draft: str, needle: str) -> Option<arrc.Span> {
+    try {
+        let start = draft.find(needle)?
+        .Some(arrc.Span { text: needle.clone(), start, end: start + needle.len() })
+    } catch {
+        NotFound => .None
+    }
+}
+
+/// `http://` or `https://` at the start of a word.
+pub fn has_url(s: str) -> bool {
+    let at = 0
+    while find_from(s, at, ["http", "https"]) is .Some(h) {
+        if s.matches_at(h.end, "://") { return true }
+        at = h.end
+    }
+    false
+}
+
+/// A number with a percent sign that a word character follows. `99%` before a space does not
+/// count: the TypeScript pattern ends in `\b`, which `%` only satisfies next to a word.
+pub fn has_percentage(s: str) -> bool {
+    for i in 1..s.len() {
+        if s.byte(i) != '%' || !word_at(s, i + 1) { continue }
+        let j = i
+        while j > 0 && std.text.is_ascii_digit(s.byte(j - 1)) { j -= 1 }
+        if j < i && is_boundary(s, j) { return true }
+    }
+    false
+}
+
+/// Whether a failure scenario names an input: something sent, a `{...}` payload, or an empty value.
+pub fn is_constructible(s: str) -> bool {
+    if has(s, ["null", "undefined", "empty", "\"\""]) { return true }
+    let at = 0
+    while find_from(s, at, ["send", "sends", "submit", "input", "pass", "provide"]) is .Some(h) {
+        if space_len(s, h.end) > 0 { return true }
+        at = h.end
+    }
+    let open = s.find("{") ?? s.len()
+    s[open..].contains("}")
+}

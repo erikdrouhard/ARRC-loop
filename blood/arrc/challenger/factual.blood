@@ -1,0 +1,34 @@
+namespace arrc
+
+priv const CLAIM_VERBS: [str; 7] = ["is", "are", "was", "were", "will", "does", "do"]
+priv const CLAIM_SUPERLATIVES: [str; 6] = [
+    "always", "never", "the only", "the best", "guaranteed", "certain",
+]
+
+/// The word that makes a sentence an ungrounded claim: any absolute, else "is the best" and the like.
+priv fn find_claim(sentence: str) -> Option<arrc.text.Hit> {
+    if arrc.text.find(sentence, ABSOLUTE) is .Some(h) { return .Some(h) }
+    arrc.text.find_pair(sentence, CLAIM_VERBS, CLAIM_SUPERLATIVES)
+}
+
+/// Challenges sentences that assert facts in absolute terms.
+priv fn factual_challenges(draft: str) -> Vec<Challenge> {
+    let out: Vec<Challenge> = []
+    for sentence in arrc.text.sentences(draft) {
+        let .Some(h) = find_claim(sentence) else { continue }
+        let claim = arrc.text.trim(sentence)
+        let .Some(span) = arrc.text.find_span(draft, claim) else { continue }
+        let term = h.of(sentence)
+        out.push(Challenge {
+            id: span_id("factual", span),
+            issue_key: "factual:${std.text.lower(term)}:${span.start}",
+            category: .Factual,
+            severity: .Medium,
+            target: move span,
+            counterargument: "The claim \"$claim\" uses \"$term\" without citing evidence. Real-world systems exhibit exceptions — error states, edge cases, or environmental variation can produce outcomes contradicting this absolute assertion.",
+            failure_scenario: "A consumer trusts this claim literally. When an exception occurs (e.g., network timeout, malformed input, unexpected state), the system behavior contradicts the stated guarantee, causing silent failure or incorrect downstream decisions.",
+            signal: 0.82,
+        })
+    }
+    out
+}

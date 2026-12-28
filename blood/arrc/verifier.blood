@@ -1,0 +1,138 @@
+/// Verification: is a challenge locally valid? Each category has its own strategy, and none
+/// accepts a borderline challenge on the assumption that a later stage will absorb the error.
+namespace arrc
+
+priv fn accept(confidence: f64, rationale: str) -> Verification {
+    Verification { accepted: true, confidence, rationale: rationale.clone() }
+}
+
+priv fn refuse(confidence: f64, rationale: str) -> Verification {
+    Verification { accepted: false, confidence, rationale: rationale.clone() }
+}
+
+priv fn abstain(confidence: f64, rationale: str) -> Verification {
+    Verification { accepted: false, confidence, rationale: rationale.clone(), abstained: .Some(true) }
+}
+
+/// One verification per challenge, in order.
+pub fn verify_challenges(challenges: Vec<Challenge>, draft: str) -> Vec<Verification> {
+    [verify(c, draft) for c in challenges]
+}
+
+pub fn verify(c: Challenge, draft: str) -> Verification {
+    if !draft.contains(c.target.text) {
+        return refuse(0.9, if c.category == .Factual {
+            "Target text no longer present in draft. Challenge is stale."
+        } else {
+            "Target text no longer present in draft."
+        })
+    }
+    match c.category {
+        .Factual => verify_factual(c.target.text, draft),
+        .Logical => verify_logical(c.target.text),
+        .Schema => verify_schema(c.failure_scenario),
+        .Persona => verify_persona(draft),
+        .Policy => verify_policy(c.target.text, draft),
+    }
+}
+
+/// How far around a claim its evidence may lie.
+priv const EVIDENCE_REACH: u64 = 200
+priv const UNGROUNDED: [str; 7] = [
+    "always", "never", "guarantee", "must", "every", "none", "impossible",
+]
+
+/// Whether the claim is supported inside the draft. It does not decide universal truth.
+priv fn verify_factual(target: str, draft: str) -> Verification {
+    let at = draft.find(target) ?? 0
+    let from = arrc.text.backward(draft, at, EVIDENCE_REACH)
+    let to = arrc.text.forward(draft, at + target.len(), EVIDENCE_REACH)
+    if has_evidence(draft[from..to]) {
+        return Verification {
+            evidence: .Some("Evidence markers found near target span."),
+            ..refuse(0.7, "The targeted claim has evidence markers in its vicinity. The challenge may still have merit, but local evidence reduces its signal.")
+        }
+    }
+    if arrc.text.has(target, UNGROUNDED) {
+        return Verification {
+            evidence: .Some("Absolute language detected without grounding."),
+            ..accept(0.8, "The targeted claim uses absolute language without local evidence support. The challenge is locally decision-relevant.")
+        }
+    }
+    accept(0.65, "The targeted claim lacks evidence markers. The challenge identifies a real grounding gap that could affect decision-making.")
+}
+
+priv fn has_evidence(s: str) -> bool {
+    arrc.text.has(s, EVIDENCE) || arrc.text.has_url(s) || arrc.text.has_percentage(s)
+}
+
+priv const COPULAS: [str; 4] = ["is", "are", "was", "were"]
+priv const MORE_REASONS: [str; 5] = ["and", "also", "additionally", "furthermore", "moreover"]
+priv const VERIFIED_CAUSAL: [str; 6] = ["because", "therefore", "thus", "hence", "so", "since"]
+priv const ABSOLUTE_CONCLUSION: [str; 6] = [
+    "always", "never", "must", "guaranteed", "impossible", "certain",
+]
+
+/// Whether the step from premise to conclusion has a real gap.
+priv fn verify_logical(target: str) -> Verification {
+    if arrc.text.find_because(target, COPULAS).is_some() && !arrc.text.has(target, MORE_REASONS) {
+        return Verification {
+            evidence: .Some("Single causal chain without additional supporting reasons."),
+            ..accept(0.8, "The target presents a single-reason justification for a broad conclusion. The counterargument correctly identifies this as an inferential gap.")
+        }
+    }
+    if !arrc.text.has(target, VERIFIED_CAUSAL) {
+        return abstain(0.5, "The target does not contain a clear inferential structure that the counterargument can exploit.")
+    }
+    if arrc.text.has(target, ABSOLUTE_CONCLUSION) {
+        return accept(0.75, "The target draws an absolute conclusion from a causal chain. The inferential gap between premise and absolute conclusion is real.")
+    }
+    accept(0.6, "The target contains a causal inference. The counterargument identifies a potential gap, though the severity is moderate.")
+}
+
+/// Accepts when the failure scenario describes an input someone could construct.
+priv fn verify_schema(scenario: str) -> Verification {
+    if arrc.text.is_constructible(scenario) {
+        return Verification {
+            evidence: .Some("Constructible failure case: ${arrc.text.clip(scenario, 100)}"),
+            ..accept(0.85, "The failure scenario describes a constructible adversarial input that could break the schema or bypass its constraints.")
+        }
+    }
+    abstain(0.4, "The challenge targets schema design but the failure scenario does not describe a concretely constructible adversarial input.")
+}
+
+priv const PERSONA_ELEMENTS: [str; 8] = [
+    "voice", "tone", "character", "persona", "boundary", "identity", "role", "style",
+]
+priv const PERSONA_REFUSALS: [str; 6] = ["never", "refuse", "will not", "cannot", "must not", "won't"]
+
+priv fn verify_persona(draft: str) -> Verification {
+    if !arrc.text.has(draft, PERSONA_ELEMENTS) {
+        return accept(0.75, "The draft contains no explicit persona trait definitions. The challenge correctly identifies a durability vulnerability.")
+    }
+    if !arrc.text.has(draft, PERSONA_REFUSALS) {
+        return accept(0.7, "Persona traits are mentioned but no explicit refusal boundaries are defined. The persona is vulnerable to erosion under persistent pressure.")
+    }
+    refuse(0.6, "The draft contains both persona trait definitions and boundary constraints. The current persona specification may be sufficient.")
+}
+
+/// Accepts when the challenged boundary is missing or ambiguous.
+priv fn verify_policy(target: str, draft: str) -> Verification {
+    let missing = missing_boundaries(draft)
+    if missing.len() >= 2 {
+        return Verification {
+            evidence: .Some("Missing: ${std.text.join(missing, ", ")}"),
+            ..accept(0.85, "The policy is missing multiple boundary types (allow/deny/escalate). The challenge correctly identifies a genuine gap in policy specification.")
+        }
+    }
+    if arrc.text.has(target, VAGUE_POLICY) {
+        return Verification {
+            evidence: .Some("Vague boundary language: \"${arrc.text.clip(target, 80)}\""),
+            ..accept(0.8, "The target span contains vague boundary language that leaves the policy open to interpretation under adversarial pressure.")
+        }
+    }
+    if missing.len() == 1 {
+        return accept(0.65, "The policy is missing one boundary type. While partially specified, the gap could be exploited under pressure.")
+    }
+    refuse(0.6, "The policy appears to define allow, deny, and escalate boundaries. The current specification may be adequate.")
+}

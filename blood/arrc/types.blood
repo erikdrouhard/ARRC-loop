@@ -1,0 +1,148 @@
+/// Adversarial Rebuttal Relay Convergence: the types every stage shares.
+/// `@std.Json` keeps the wire format of the TypeScript package (camelCase keys, lowercase tags).
+namespace arrc
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase")
+pub enum Decision { Approve, Revise, Narrow, Escalate, Reject }
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase")
+pub enum TaskType { General, Reasoning, Persona, Policy, Schema, Support }
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase")
+pub enum Category { Factual, Logical, Schema, Persona, Policy }
+
+@derive(Copy, Eq, std.Json) @std.Json(rename_all: "lowercase")
+pub enum Severity { Low, Medium, High }
+
+/// The category's wire name, as reasons and coverage notes spell it.
+pub fn Category.name(c: Category) -> str {
+    match c {
+        .Factual => "factual",
+        .Logical => "logical",
+        .Schema => "schema",
+        .Persona => "persona",
+        .Policy => "policy",
+    }
+}
+
+/// What the caller knows about the risk of a draft.
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase")
+pub struct TriggerContext {
+    pub used_tools: bool = false
+    pub low_confidence: bool = false
+    pub agent_disagreement: bool = false
+    pub high_stakes: bool = false
+    pub has_strict_schema: bool = false
+    pub requires_persona_durability: bool = false
+    pub user_requested_verification: bool = false
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Input {
+    pub draft: str
+    pub task_type: TaskType = .General
+    pub task_description: str = ""
+    pub context: str = ""
+    pub rubric: Vec<str> = []
+    pub metadata: TriggerContext = TriggerContext {}
+    pub max_rounds: u64 = 2
+}
+
+/// A half-open range of UTF-8 byte offsets in a draft, and the text it covers.
+@derive(Eq, std.Json)
+pub struct Span {
+    pub text: str
+    pub start: u64
+    pub end: u64
+}
+
+pub struct Assessment {
+    pub score: f64
+    pub flagged_dimensions: Vec<Category>
+    pub recommended_tier: u8
+    pub reasons: Vec<str>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Challenge {
+    pub id: str
+    pub issue_key: str
+    pub category: Category
+    pub severity: Severity
+    pub target: Span
+    pub counterargument: str
+    pub failure_scenario: str
+    pub signal: f64
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Verification {
+    pub accepted: bool
+    pub confidence: f64
+    pub rationale: str
+    @std.Json(omit_empty) pub evidence: Option<str> = .None
+    @std.Json(omit_empty) pub abstained: Option<bool> = .None
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Change {
+    pub issue_key: str
+    pub original_span: Span
+    pub revised_span: Span
+    pub reason: str
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Revision {
+    pub output: str
+    pub changes: Vec<Change>
+    pub unchanged: bool
+    pub unresolvable: Vec<str>
+}
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Coverage {
+    pub dimensions_attempted: Vec<Category>
+    pub dimensions_abstained: Vec<Category>
+    pub admissible_challenges_produced: u64
+    pub verified_challenges_produced: u64
+    pub coverage_adequate: bool
+    pub coverage_notes: Vec<str>
+}
+
+@derive(Copy, std.Json) @std.Json(rename_all: "camelCase")
+pub struct Convergence {
+    pub is_stable: bool
+    pub is_oscillating: bool
+    pub budget_exceeded: bool
+    pub rounds_completed: u64
+}
+
+/// One pass of the loop. `verifications[i]` answers `challenges[i]`.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Round {
+    pub round: u64
+    pub challenges: Vec<Challenge>
+    pub verifications: Vec<Verification>
+    @std.Json(omit_empty) pub revision: Option<Revision> = .None
+}
+
+/// The challenges whose verification accepted them.
+pub fn accepted_of(challenges: Vec<Challenge>, verifications: Vec<Verification>) -> Vec<Challenge> {
+    [challenges[i].clone() for i in 0..challenges.len() if verifications[i].accepted]
+}
+
+pub fn Round.accepted(r: Round) -> Vec<Challenge> { accepted_of(r.challenges, r.verifications) }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Outcome {
+    pub decision: Decision
+    pub confidence: f64
+    @std.Json(omit_empty) pub output: Option<str> = .None
+    pub reasons: Vec<str>
+    pub rounds: Vec<Round>
+    pub tier: u8
+    pub convergence: Convergence
+    pub coverage: Coverage
+    pub should_ship: bool
+}

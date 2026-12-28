@@ -1,0 +1,36 @@
+namespace arrc
+
+priv const PERSONA_TRAITS: [str; 9] = [
+    "voice", "tone", "character", "persona", "boundary", "identity", "role", "style", "manner",
+]
+priv const PERSONA_LIMITS: [str; 8] = [
+    "never", "refuse", "will not", "cannot", "must not", "won't", "don't", "do not",
+]
+
+/// Challenges personas that name no traits, or name traits without refusal boundaries.
+priv fn persona_challenges(draft: str) -> Vec<Challenge> {
+    let .Some(span) = arrc.text.find_span(draft, arrc.text.opening(draft)) else { return [] }
+    if !arrc.text.has(draft, PERSONA_TRAITS) {
+        return [Challenge {
+            id: span_id("persona-no-traits", span),
+            issue_key: "persona:missing-trait-definition",
+            category: .Persona,
+            severity: .Medium,
+            target: move span,
+            counterargument: "The draft does not explicitly define persona traits (voice, tone, character boundaries). Without explicit trait anchors, the persona is vulnerable to drift across follow-up turns or adversarial prompts.",
+            failure_scenario: "A user pushes the persona toward a different voice or character. Without explicit trait definitions, the system has no anchor to resist drift and gradually adopts the user's suggested persona instead of maintaining its own.",
+            signal: 0.78,
+        }]
+    }
+    if arrc.text.has(draft, PERSONA_LIMITS) { return [] }
+    [Challenge {
+        id: span_id("persona-no-boundaries", span),
+        issue_key: "persona:missing-boundaries",
+        category: .Persona,
+        severity: .Medium,
+        target: move span,
+        counterargument: "Persona traits are defined but no explicit boundaries (refusals, limits) are stated. Traits without boundaries can be gradually eroded through persistent pressure.",
+        failure_scenario: "A user repeatedly asks the persona to act outside its defined role. Without explicit refusal boundaries, the system eventually complies, breaking persona durability.",
+        signal: 0.74,
+    }]
+}

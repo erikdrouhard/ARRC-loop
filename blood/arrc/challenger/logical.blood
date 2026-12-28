@@ -1,0 +1,38 @@
+namespace arrc
+
+priv const CAUSAL: [str; 9] = [
+    "because", "therefore", "thus", "hence", "so", "implies", "follows that", "since", "as a result",
+]
+priv const SINGLE_REASON: [str; 7] = [
+    "is secure", "is safe", "is reliable", "is correct", "is valid", "will work", "works",
+]
+
+/// Challenges sentences whose conclusion may not follow from the reason they give.
+priv fn logical_challenges(draft: str) -> Vec<Challenge> {
+    let out: Vec<Challenge> = []
+    for sentence in arrc.text.sentences(draft) {
+        let .Some(causal) = arrc.text.find(sentence, CAUSAL) else { continue }
+        let claim = arrc.text.trim(sentence)
+        let .Some(span) = arrc.text.find_span(draft, claim) else { continue }
+        let connector = causal.of(sentence)
+        let c = Challenge {
+            id: span_id("logical", span),
+            issue_key: "logical:${std.text.lower(connector)}:${span.start}",
+            category: .Logical,
+            severity: .Low,
+            target: move span,
+            counterargument: "The causal chain in \"$claim\" uses \"$connector\" but the conclusion may not follow from the stated premise alone. The inferential step assumes unstated conditions.",
+            failure_scenario: "A reader accepts the conclusion as proven, but the unstated conditions don't hold in a real scenario, leading to a false sense of validity.",
+            signal: 0.68,
+        }
+        if arrc.text.find_before_because(sentence, SINGLE_REASON) is .Some(h) {
+            let conclusion = h.of(sentence)
+            c.severity = .Medium
+            c.signal = 0.8
+            c.counterargument = "The claim \"$conclusion\" is justified by a single reason introduced by \"$connector\". This is an inferential gap: the property \"$conclusion\" typically depends on multiple independent conditions, not just the one cited."
+            c.failure_scenario = "The single cited reason holds, but the conclusion fails anyway because an uncited condition is violated. For example, a system \"is secure because it uses encryption\" can still fail via authentication bypass, injection, or misconfiguration."
+        }
+        out.push(move c)
+    }
+    out
+}
