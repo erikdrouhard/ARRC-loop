@@ -203,6 +203,10 @@ arrc-loop/
 └── docs/
 ```
 
+## Rust port
+
+[`rust/`](rust/) holds a port of the runtime to Rust, as a library and a command-line program. It makes the same decisions as the TypeScript package, which stays the reference and the published version.
+
 ## Status
 
 v1 runtime implemented. 25 tests passing across classifier, challengers, verifier, reviser, resolver, and full loop integration.
