@@ -10,7 +10,8 @@ priv const SINGLE_REASON: [str; 7] = [
 /// Challenges sentences whose conclusion may not follow from the reason they give.
 priv fn logical_challenges(draft: str) -> Vec<Challenge> {
     let out: Vec<Challenge> = []
-    for sentence in arrc.text.sentences(draft) {
+    for range in arrc.text.sentences(draft) {
+        let sentence = draft[range.start..range.end]
         let .Some(causal) = arrc.text.find(sentence, CAUSAL) else { continue }
         let claim = arrc.text.trim(sentence)
         let .Some(span) = arrc.text.find_span(draft, claim) else { continue }

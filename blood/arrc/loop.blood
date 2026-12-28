@@ -30,10 +30,7 @@ pub fn run_arrc(input: Input) -> Outcome {
         for d in g.abstained {
             if n == 1 { abstained.push(d) } else { push_new(mut cleared, d) }
         }
-        // The relay is a protocol step with nothing to change in v1: the verifier reads the
-        // challenge itself.
-        for c in g.challenges { let _ = relay_challenge(c.to_payload(), .Auto) }
-
+        // The relay would go here. In v1 it changes nothing, so the verifier reads the challenge.
         let verifications = verify_challenges(g.challenges, current)
         let revision = revise_draft(current, g.challenges, verifications)
         let accepted = verifications.any({ v => v.accepted })

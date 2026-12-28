@@ -39,7 +39,8 @@ priv fn policy_challenges(draft: str) -> Vec<Challenge> {
             signal: 0.88,
         })
     }
-    for sentence in arrc.text.sentences(draft) {
+    for range in arrc.text.sentences(draft) {
+        let sentence = draft[range.start..range.end]
         let .Some(h) = arrc.text.find(sentence, VAGUE_POLICY) else { continue }
         let .Some(span) = arrc.text.find_span(draft, arrc.text.trim(sentence)) else { continue }
         let phrase = h.of(sentence)

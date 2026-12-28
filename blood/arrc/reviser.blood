@@ -40,8 +40,8 @@ priv fn revise_text(text: str, category: Category) -> Option<(str, str)> {
 
 /// Applies every accepted challenge, in draft order.
 pub fn revise_draft(draft: str, challenges: Vec<Challenge>, verifications: Vec<Verification>) -> Revision {
-    let accepted = accepted_of(challenges, verifications)
-    accepted.sort_by { a, b => a.target.start.cmp(b.target.start) }
+    let accepted = accepted_of(verifications)
+    accepted.sort_by { a, b => challenges[a].target.start.cmp(challenges[b].target.start) }
 
     let current = draft.clone()
     let changes: Vec<Change> = []
@@ -49,7 +49,8 @@ pub fn revise_draft(draft: str, challenges: Vec<Challenge>, verifications: Vec<V
     // How far earlier repairs moved the text after them.
     let shift: i64 = 0
 
-    for c in accepted {
+    for i in accepted {
+        let c = challenges[i]
         let at = c.target.start.to_i64() + shift
         let text = c.target.text
         let in_place = at >= 0 && current.matches_at(at.to_u64(), text)

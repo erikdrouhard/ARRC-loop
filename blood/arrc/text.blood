@@ -12,33 +12,75 @@ pub struct Hit {
 
 pub fn Hit.of(h: Hit, s: str) -> str { s[h.start..h.end].clone() }
 
+@inline
 priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
 
-priv fn word_at(s: str, i: u64) -> bool { i < s.len() && is_word(s.byte(i)) }
+@inline
+priv fn word_at(b: [u8], i: u64) -> bool { i < b.len() && is_word(b[i]) }
 
-priv fn is_boundary(s: str, i: u64) -> bool {
-    let before = i > 0 && is_word(s.byte(i - 1))
-    before != word_at(s, i)
+@inline
+priv fn is_boundary(b: [u8], i: u64) -> bool {
+    let before = i > 0 && is_word(b[i - 1])
+    before != word_at(b, i)
 }
 
-/// The first phrase in `phrases` that matches at `at` and ends on a word boundary.
-priv fn phrase_at(s: str, at: u64, phrases: [str]) -> Option<Hit> {
-    if !is_boundary(s, at) { return .None }
-    for p in phrases {
+/// The first phrase in `phrases` that starts at the word boundary `at` and ends on one.
+priv fn phrase_at(b: [u8], at: u64, phrases: [str]) -> Option<Hit> {
+    for phrase in phrases {
+        let p: [u8] = phrase
         let end = at + p.len()
-        if end > s.len() || !is_boundary(s, end) { continue }
-        let same = for i in 0..p.len() {
-            if std.text.ascii_lower(s.byte(at + i)) != p.byte(i) { break false }
+        if end > b.len() || (b[at] | 0x20) != p[0] { continue }
+        let same = for i in 1..p.len() {
+            if std.text.ascii_lower(b[at + i]) != p[i] { break false }
         } else { true }
-        if same { return .Some(Hit { start: at, end }) }
+        if same && !word_at(b, end) { return .Some(Hit { start: at, end }) }
     }
     .None
 }
 
-/// The leftmost match at or after `from`. Phrases are lowercase.
+/// One bit per letter that starts a phrase. Most words fail this test and cost nothing more.
+priv fn first_letters(phrases: [str]) -> u32 {
+    let mask: u32 = 0
+    for p in phrases { mask |= 1u32 << (p.byte(0) & 31).to_u32() }
+    mask
+}
+
+priv const BLOCK: u64 = 32
+
+/// One bit per word character in the 32 bytes at `at`. Bytes past the end count as non-word.
+@inline
+priv fn word_bits(b: [u8], at: u64) -> u32 {
+    let v = if b.len() - at >= BLOCK {
+        std.simd.u8x32.load(b, at)
+    } else {
+        std.simd.u8x32.load_tail(b, at, 0)
+    }
+    let letters = std.simd.u8x32.in_range(v | std.simd.u8x32.splat(0x20), 'a', 'z').bitmask()
+    let digits = std.simd.u8x32.in_range(v, '0', '9').bitmask()
+    let underscores = std.simd.u8x32.in_range(v, '_', '_').bitmask()
+    letters | digits | underscores
+}
+
+/// The leftmost match at or after `from`. Phrases are lowercase, and start and end with a letter.
+/// It finds word starts a block at a time, and looks closer only where a phrase could begin.
 pub fn find_from(s: str, from: u64, phrases: [str]) -> Option<Hit> {
-    for i in from..s.len() {
-        if phrase_at(s, i, phrases) is .Some(h) { return .Some(h) }
+    let b: [u8] = s
+    let mask = first_letters(phrases)
+    // 1 when the byte before the block is a word character.
+    let carry: u32 = if from > 0 && word_at(b, from - 1) { 1 } else { 0 }
+    let at = from
+    while at < b.len() {
+        let words = word_bits(b, at)
+        let starts = words & ~((words << 1) | carry)
+        while starts != 0 {
+            let i = at + starts.trailing_zeros().to_u64()
+            if ((mask >> (b[i] & 31).to_u32()) & 1) == 1 && phrase_at(b, i, phrases) is .Some(h) {
+                return .Some(h)
+            }
+            starts &= starts - 1
+        }
+        carry = words >> 31
+        at += BLOCK
     }
     .None
 }
@@ -94,35 +136,30 @@ priv fn skip_space(s: str, from: u64) -> u64 {
 
 pub fn trim(s: str) -> str {
     let start = skip_space(s, 0)
-    let end = start
-    let i = start
-    while i < s.len() {
-        let n = space_len(s, i)
-        if n > 0 {
-            i += n
-        } else {
-            i += 1
-            end = i
-        }
+    let end = s.len()
+    while end > start {
+        let last = s.floor_char_boundary(end - 1)
+        if space_len(s, last) == 0 { break }
+        end = last
     }
     s[start..end].clone()
 }
 
 /// Splits after `.`, `!` or `?` when whitespace follows, dropping that whitespace.
-pub fn sentences(s: str) -> Vec<str> {
-    let out: Vec<str> = []
+pub fn sentences(s: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
     let from = 0
     let i = 1
     while i < s.len() {
         let end = if is_stop(s.byte(i - 1)) { skip_space(s, i) } else { i }
         if end > i {
-            out.push(s[from..i].clone())
+            out.push(Hit { start: from, end: i })
             from = end
             i = end
         }
         i += 1
     }
-    out.push(s[from..].clone())
+    out.push(Hit { start: from, end: s.len() })
     out
 }
 
@@ -279,6 +316,7 @@ pub fn find_span(draft: str, needle: str) -> Option<arrc.Span> {
 
 /// `http://` or `https://` at the start of a word.
 pub fn has_url(s: str) -> bool {
+    if !s.contains("://") { return false }
     let at = 0
     while find_from(s, at, ["http", "https"]) is .Some(h) {
         if s.matches_at(h.end, "://") { return true }
@@ -290,6 +328,7 @@ pub fn has_url(s: str) -> bool {
 /// A number with a percent sign that a word character follows. `99%` before a space does not
 /// count: the TypeScript pattern ends in `\b`, which `%` only satisfies next to a word.
 pub fn has_percentage(s: str) -> bool {
+    if !s.contains("%") { return false }
     for i in 1..s.len() {
         if s.byte(i) != '%' || !word_at(s, i + 1) { continue }
         let j = i
@@ -301,7 +340,7 @@ pub fn has_percentage(s: str) -> bool {
 
 /// Whether a failure scenario names an input: something sent, a `{...}` payload, or an empty value.
 pub fn is_constructible(s: str) -> bool {
-    if has(s, ["null", "undefined", "empty", "\"\""]) { return true }
+    if has(s, ["null", "undefined", "empty"]) || has_quoted_nothing(s) { return true }
     let at = 0
     while find_from(s, at, ["send", "sends", "submit", "input", "pass", "provide"]) is .Some(h) {
         if space_len(s, h.end) > 0 { return true }
@@ -309,4 +348,15 @@ pub fn is_constructible(s: str) -> bool {
     }
     let open = s.find("{") ?? s.len()
     s[open..].contains("}")
+}
+
+/// `""` between two word characters, the only place the TypeScript pattern `\b""\b` matches.
+priv fn has_quoted_nothing(s: str) -> bool {
+    let b: [u8] = s
+    for i in 1..b.len() {
+        if b[i] == '"' && is_word(b[i - 1]) && b[i..].starts_with(b"\"\"") && word_at(b, i + 2) {
+            return true
+        }
+    }
+    false
 }

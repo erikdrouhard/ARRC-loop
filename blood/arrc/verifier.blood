@@ -19,8 +19,13 @@ pub fn verify_challenges(challenges: Vec<Challenge>, draft: str) -> Vec<Verifica
     [verify(c, draft) for c in challenges]
 }
 
+/// Looks where the span says first: that is almost always where the text is.
+priv fn is_present(span: Span, draft: str) -> bool {
+    draft.matches_at(span.start, span.text) || draft.contains(span.text)
+}
+
 pub fn verify(c: Challenge, draft: str) -> Verification {
-    if !draft.contains(c.target.text) {
+    if !is_present(c.target, draft) {
         return refuse(0.9, if c.category == .Factual {
             "Target text no longer present in draft. Challenge is stale."
         } else {
@@ -28,7 +33,7 @@ pub fn verify(c: Challenge, draft: str) -> Verification {
         })
     }
     match c.category {
-        .Factual => verify_factual(c.target.text, draft),
+        .Factual => verify_factual(c.target, draft),
         .Logical => verify_logical(c.target.text),
         .Schema => verify_schema(c.failure_scenario),
         .Persona => verify_persona(draft),
@@ -43,8 +48,9 @@ priv const UNGROUNDED: [str; 7] = [
 ]
 
 /// Whether the claim is supported inside the draft. It does not decide universal truth.
-priv fn verify_factual(target: str, draft: str) -> Verification {
-    let at = draft.find(target) ?? 0
+priv fn verify_factual(span: Span, draft: str) -> Verification {
+    let target = span.text
+    let at = if draft.matches_at(span.start, target) { span.start } else { draft.find(target) ?? 0 }
     let from = arrc.text.backward(draft, at, EVIDENCE_REACH)
     let to = arrc.text.forward(draft, at + target.len(), EVIDENCE_REACH)
     if has_evidence(draft[from..to]) {

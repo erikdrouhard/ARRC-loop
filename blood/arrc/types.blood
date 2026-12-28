@@ -127,12 +127,13 @@ pub struct Round {
     @std.Json(omit_empty) pub revision: Option<Revision> = .None
 }
 
-/// The challenges whose verification accepted them.
-pub fn accepted_of(challenges: Vec<Challenge>, verifications: Vec<Verification>) -> Vec<Challenge> {
-    [challenges[i].clone() for i in 0..challenges.len() if verifications[i].accepted]
+/// The indexes of the challenges whose verification accepted them.
+priv fn accepted_of(verifications: Vec<Verification>) -> Vec<u64> {
+    [i for i in 0..verifications.len() if verifications[i].accepted]
 }
 
-pub fn Round.accepted(r: Round) -> Vec<Challenge> { accepted_of(r.challenges, r.verifications) }
+/// The indexes of this round's verified challenges.
+pub fn Round.accepted(r: Round) -> Vec<u64> { accepted_of(r.verifications) }
 
 @derive(std.Json) @std.Json(rename_all: "camelCase")
 pub struct Outcome {

@@ -247,8 +247,23 @@ test "phrases match on word boundaries, ignoring ASCII case" {
     assert arrc.text.has("never-ending", ["never"])
 }
 
+test "phrases are found at every offset, across the 32-byte blocks of the scan" {
+    for pad in 0..70u64 {
+        let gap = " ".repeat(pad)
+        assert arrc.text.find("${gap}Always", ["never", "always"]) is .Some(h) && h.start == pad && h.end == pad + 6
+        assert arrc.text.has("${gap}always ${gap}", ["always"])
+        assert !arrc.text.has("${gap}xalways", ["always"]) && !arrc.text.has("${gap}alwaysx", ["always"])
+    }
+}
+
+test "empty quotes make a failure constructible only between word characters" {
+    assert arrc.text.is_constructible("a\"\"b")
+    for s in ["a \"\" b", "\"\"", "a\"\"", "a\"\"\"b"] { assert !arrc.text.is_constructible(s) }
+}
+
 test "sentences split after a stop and any whitespace" {
-    assert arrc.text.sentences("a. b!\u{A0}c?d") == ["a.", "b!", "c?d"]
+    let s = "a. b!\u{A0}c?d"
+    assert [h.of(s) for h in arrc.text.sentences(s)] == ["a.", "b!", "c?d"]
     assert arrc.text.sentence_count("Wait... what?! ok") == 3
 }
 
